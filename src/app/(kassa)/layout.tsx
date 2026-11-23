@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { auth, signOut } from "@/auth";
+import { currentSession, signOut } from "@/auth";
 import { TranWordmark } from "@/components/tran-wordmark";
 import { SubmitButton } from "@/components/submit-button";
 
@@ -8,7 +8,7 @@ import { SubmitButton } from "@/components/submit-button";
  * (rollen cashier) bara ser kassan. Ägare/personal får en länk tillbaka.
  */
 export default async function KassaLayout({ children }: { children: React.ReactNode }) {
-  const session = await auth();
+  const session = await currentSession();
   const isCashier = session?.user?.role === "cashier";
 
   async function signOutAction() {

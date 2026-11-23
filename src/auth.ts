@@ -1,6 +1,8 @@
 import NextAuth from "next-auth";
 import Google from "next-auth/providers/google";
+import { cache } from "react";
 import { DrizzleAdapter } from "@auth/drizzle-adapter";
+import type { Adapter, AdapterUser } from "next-auth/adapters";
 import { eq } from "drizzle-orm";
 import { db, schema } from "@/db";
 import {
@@ -20,13 +22,49 @@ type GoogleProfile = {
   hd?: string;
 };
 
+type AdminRole = "owner" | "staff" | "cashier";
+type UserWithRole = AdapterUser & { role?: AdminRole | null };
+type AdminUserRow = typeof schema.adminUsers.$inferSelect;
+
+/**
+ * admin_users-raden som lästes tillsammans med sessionen, per användare -
+ * gäller bara den pågående sidvisningen/anropet (React cache), så
+ * requireSignedInUser (current-admin.ts) slipper fråga databasen igen.
+ * Utanför en sidvisning är den tom och den frågan körs som vanligt.
+ */
+export const adminUserReadWithSession = cache(() => new Map<string, AdminUserRow>());
+
+const drizzleAdapter = DrizzleAdapter(db, {
+  usersTable: schema.users,
+  accountsTable: schema.accounts,
+  sessionsTable: schema.sessions,
+  verificationTokensTable: schema.verificationTokens,
+});
+
+/**
+ * Samma adapter, men sessionen, användaren och rollen (admin_users) läses i
+ * EN fråga - i stället för adapterns fråga plus en separat rollfråga i
+ * session-callbacken. Körs vid varje sidvisning och varje anrop (proxy.ts),
+ * så varje sparad tur till databasen märks.
+ */
+const adapter: Adapter = {
+  ...drizzleAdapter,
+  async getSessionAndUser(sessionToken) {
+    const [row] = await db
+      .select({ session: schema.sessions, user: schema.users, adminUser: schema.adminUsers })
+      .from(schema.sessions)
+      .innerJoin(schema.users, eq(schema.users.id, schema.sessions.userId))
+      .leftJoin(schema.adminUsers, eq(schema.adminUsers.userId, schema.users.id))
+      .where(eq(schema.sessions.sessionToken, sessionToken));
+    if (!row) return null;
+    if (row.adminUser) adminUserReadWithSession().set(row.user.id, row.adminUser);
+    const user: UserWithRole = { ...row.user, role: row.adminUser?.role ?? null };
+    return { session: row.session, user };
+  },
+};
+
 export const { handlers, auth, signIn, signOut } = NextAuth({
-  adapter: DrizzleAdapter(db, {
-    usersTable: schema.users,
-    accountsTable: schema.accounts,
-    sessionsTable: schema.sessions,
-    verificationTokensTable: schema.verificationTokens,
-  }),
+  adapter,
   session: { strategy: "database" },
   providers: [Google],
   pages: {
@@ -64,13 +102,10 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       return true;
     },
     async session({ session, user }) {
-      const [adminUser] = await db
-        .select({ role: schema.adminUsers.role })
-        .from(schema.adminUsers)
-        .where(eq(schema.adminUsers.userId, user.id));
-
-      if (adminUser) {
-        session.user.role = adminUser.role;
+      // Rollen följer med från getSessionAndUser ovan (samma fråga).
+      const role = (user as UserWithRole).role;
+      if (role) {
+        session.user.role = role;
       }
       return session;
     },
@@ -107,3 +142,9 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     },
   },
 });
+
+/**
+ * auth() en gång per sidvisning: layouten, sidan och requireCurrentAdmin
+ * delar samma resultat i stället för att slå upp sessionen var för sig.
+ */
+export const currentSession = cache(() => auth());

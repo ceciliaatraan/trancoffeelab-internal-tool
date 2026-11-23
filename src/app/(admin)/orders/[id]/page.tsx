@@ -1,7 +1,7 @@
 import Link from "next/link";
-import { Fragment } from "react";
+import { Fragment, Suspense } from "react";
 import { notFound } from "next/navigation";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
 import { getSwapCandidates } from "@/lib/orders/swap-candidates";
 import { getOrderLineComponentsByLine } from "@/lib/orders/line-components";
 import { db, schema } from "@/db";
@@ -12,7 +12,7 @@ import { TestOrderChip } from "@/components/test-order-chip";
 import { SubmitButton } from "@/components/submit-button";
 import { ClaimDialog } from "@/components/claim-dialog";
 import { AddressDialog } from "@/components/address-dialog";
-import { getClaimOptions, getClaimsForOrder } from "@/lib/orders/claims";
+import { buildClaimOptions, getClaimOptionRows, getClaimsForOrder } from "@/lib/orders/claims";
 import { CLAIM_CAUSES } from "@/lib/orders/claim-causes";
 import { FraktStatusBadge } from "@/components/frakt-status-badge";
 import { resolveFraktStatus } from "@/lib/orders/fulfillment-status";
@@ -36,12 +36,8 @@ import {
   trackPostnordShipment,
   type PostnordShipmentTracking,
 } from "@/lib/postnord/client";
-import {
-  syncPostnordForOrderWithReport,
-  type PostnordLookupAttempt,
-} from "@/lib/orders/postnord-auto-sync";
 import { kustomShipmentReference } from "@/lib/orders/postnord-matching";
-import { refreshOrderFromKustom } from "@/lib/orders/kustom-refresh";
+import { OrderLiveRefresh } from "@/components/order-live-refresh";
 import { paymentMethodInfo } from "@/lib/kustom/payment-methods";
 import { TableScroll } from "@/components/table-scroll";
 
@@ -120,49 +116,49 @@ export default async function OrderDetailPage({ params, searchParams }: PageProp
       ? search.addressUpdated
       : null;
 
-  const [initialOrder] = await db.select().from(schema.orders).where(eq(schema.orders.id, id));
-  if (!initialOrder) notFound();
+  // Allt som bara behöver order-id:t hämtas samtidigt - varje fråga efter
+  // en annan kostar en tur till databasen.
+  const [[order], lines, events, shipmentRows, swapCandidates, claims, claimOptionRows, returnedRows] =
+    await Promise.all([
+      db.select().from(schema.orders).where(eq(schema.orders.id, id)),
+      db
+        .select()
+        .from(schema.orderLines)
+        .where(eq(schema.orderLines.orderId, id))
+        .orderBy(asc(schema.orderLines.sortOrder)),
+      db
+        .select()
+        .from(schema.orderEvents)
+        .where(eq(schema.orderEvents.orderId, id))
+        .orderBy(desc(schema.orderEvents.createdAt)),
+      db
+        .select()
+        .from(schema.shipments)
+        .where(eq(schema.shipments.orderId, id))
+        .orderBy(asc(schema.shipments.shippedAt)),
+      getSwapCandidates(),
+      getClaimsForOrder(id),
+      getClaimOptionRows(),
+      // Hur mycket av varje vara som redan returnerats på den här ordern (tak
+      // i retur-formulären - man kan inte returnera mer än som skickades).
+      db
+        .select({
+          productId: schema.inventory.productId,
+          variantId: schema.inventory.variantId,
+          returned: sql<number>`coalesce(sum(${schema.inventoryMovements.changeAmount}), 0)::int`,
+        })
+        .from(schema.inventoryMovements)
+        .innerJoin(schema.inventory, eq(schema.inventory.id, schema.inventoryMovements.inventoryId))
+        .where(and(eq(schema.inventoryMovements.orderId, id), eq(schema.inventoryMovements.reason, "return")))
+        .groupBy(schema.inventory.productId, schema.inventory.variantId),
+    ]);
+  if (!order) notFound();
 
-  // Läs om ordern från Kustom varje gång den öppnas - Kustom pushar inte
-  // till oss när något görs i deras portal (t.ex. en debitering), så annars
-  // visade vi en inaktuell status. Testordrar hoppas över (de finns bara i
-  // Kustoms testmiljö). Ett Kustom-fel visar den sparade kopian.
-  let order = initialOrder.isTest ? initialOrder : await refreshOrderFromKustom(initialOrder);
-
-  // Kolla PostNord direkt när en öppen order visas, så en nyss skapad
-  // fraktsedel/ett nyss lämnat paket syns utan att vänta på bakgrunds-
-  // synken - se postnord-auto-sync.ts. Ett PostNord-fel får aldrig hindra
-  // sidan från att visas.
-  const { outcome: syncOutcome, attempts: postnordAttempts } =
-    await syncPostnordForOrderWithReport(order).catch((err) => {
-      console.error("PostNord-synk misslyckades för order", order.orderNumber, err);
-      return { outcome: "unchanged" as const, attempts: null };
-    });
-  if (syncOutcome === "label_created" || syncOutcome === "shipped") {
-    const [refreshed] = await db.select().from(schema.orders).where(eq(schema.orders.id, id));
-    if (refreshed) order = refreshed;
-  }
+  // Kustom (t.ex. en debitering gjord i deras portal) och PostNord-kopplingen
+  // kollas EFTER att sidan visats - se OrderLiveRefresh - så sidan aldrig
+  // väntar på två externa API:er innan den alls syns.
 
   const kustomShipmentId = kustomShipmentReference(order.rawKustomOrder);
-
-  const [lines, events, shipmentRows, swapCandidates] = await Promise.all([
-    db
-      .select()
-      .from(schema.orderLines)
-      .where(eq(schema.orderLines.orderId, id))
-      .orderBy(asc(schema.orderLines.sortOrder)),
-    db
-      .select()
-      .from(schema.orderEvents)
-      .where(eq(schema.orderEvents.orderId, id))
-      .orderBy(desc(schema.orderEvents.createdAt)),
-    db
-      .select()
-      .from(schema.shipments)
-      .where(eq(schema.shipments.orderId, id))
-      .orderBy(asc(schema.shipments.shippedAt)),
-    getSwapCandidates(),
-  ]);
 
   // Kit-rader bryts ner till sina komponenter (för "byt komponent"/
   // "retur") - kräver `lines` (och därmed line.id) från ovan.
@@ -177,53 +173,15 @@ export default async function OrderDetailPage({ params, searchParams }: PageProp
       .flat()
       .map((component) => `${component.productId}|${component.variantId ?? ""}`),
   );
-  const [claims, claimOptions] = await Promise.all([
-    getClaimsForOrder(order.id),
-    getClaimOptions(orderItemKeys),
-  ]);
+  const claimOptions = buildClaimOptions(claimOptionRows, orderItemKeys);
 
-  // Fraktstatus hämtas live från PostNords Track & Trace-API för
-  // riktiga PostNord-spårningsnummer (inte "(ingen spårning)" för
-  // handleveranser) - läsning bara, bokar/ändrar aldrig något. Ett fel
-  // för EN skickning (fel spårningsnummer, PostNord nere) ska aldrig
-  // hindra resten av sidan från att visas.
-  const postnordTracking = new Map<
-    string,
-    { data: PostnordShipmentTracking | null; error: string | null }
-  >();
-  await Promise.all(
-    shipmentRows
-      .filter(
-        (shipment) =>
-          shipment.carrier.toLowerCase().includes("postnord") &&
-          shipment.trackingNumber !== "(ingen spårning)",
-      )
-      .map(async (shipment) => {
-        try {
-          const data = await trackPostnordShipment(shipment.trackingNumber, "sv");
-          postnordTracking.set(shipment.id, { data, error: null });
-        } catch (err) {
-          postnordTracking.set(shipment.id, {
-            data: null,
-            error:
-              err instanceof PostnordApiError
-                ? err.message
-                : "Kunde inte hämta fraktstatus från PostNord just nu.",
-          });
-        }
-      }),
-  );
-
-
+  // Fraktstatus hämtas live från PostNords Track & Trace-API för riktiga
+  // PostNord-spårningsnummer - men sidan väntar inte på det: statusen
+  // strömmas in (Suspense) när PostNord svarat, och tills dess visas
+  // statusen från databasen.
+  const trackingPromise = loadPostnordTracking(shipmentRows);
   const latestShipment = shipmentRows.at(-1) ?? null;
-  const latestPostnordStatus = latestShipment
-    ? (postnordTracking.get(latestShipment.id)?.data?.status ?? null)
-    : null;
-  const fraktStatus = resolveFraktStatus(
-    order.fulfillmentStatus,
-    latestShipment?.carrier ?? null,
-    latestPostnordStatus,
-  );
+  const baseFraktStatus = resolveFraktStatus(order.fulfillmentStatus, latestShipment?.carrier ?? null, null);
 
   const remainingToCapture = order.orderAmountOre - order.capturedAmountOre;
   const rawExpiresAt = (order.rawKustomOrder as { expires_at?: unknown } | null)?.expires_at;
@@ -244,63 +202,9 @@ export default async function OrderDetailPage({ params, searchParams }: PageProp
   /** Kit-komponenter får bara bytas mot enskilda varor, inte mot ett annat kit (inga nästlade kit). */
   const componentSwapCandidates = swapCandidates.filter((candidate) => !candidate.isBundle);
 
-  // Hur mycket av varje komponent som redan returnerats på den här
-  // ordern (för att sätta rätt tak i retur-formulären och inte kunna
-  // returnera mer än vad som skickades). En batch: alla inventory-rader
-  // som förekommer bland ordens komponenter, sen alla retur-rörelser
-  // för DEN ordern mot just de raderna.
-  const alreadyReturnedByComponentKey = new Map<string, number>();
-  if (canReturn) {
-    const allComponents = [...lineComponentsByLineId.values()].flat();
-    const componentTargets = allComponents.map((c) => ({
-      productId: c.productId,
-      variantId: c.variantId,
-    }));
-    if (componentTargets.length > 0) {
-      const inventoryRows = await db
-        .select({
-          id: schema.inventory.id,
-          productId: schema.inventory.productId,
-          variantId: schema.inventory.variantId,
-        })
-        .from(schema.inventory)
-        .where(
-          inArray(
-            schema.inventory.productId,
-            componentTargets.map((t) => t.productId),
-          ),
-        );
-      const inventoryIdByKey = new Map(
-        inventoryRows.map((row) => [`${row.productId}|${row.variantId ?? ""}`, row.id]),
-      );
-      const relevantInventoryIds = inventoryRows.map((row) => row.id);
-      if (relevantInventoryIds.length > 0) {
-        const returnMovements = await db
-          .select({
-            inventoryId: schema.inventoryMovements.inventoryId,
-            changeAmount: schema.inventoryMovements.changeAmount,
-          })
-          .from(schema.inventoryMovements)
-          .where(
-            and(
-              eq(schema.inventoryMovements.orderId, order.id),
-              eq(schema.inventoryMovements.reason, "return"),
-              inArray(schema.inventoryMovements.inventoryId, relevantInventoryIds),
-            ),
-          );
-        const returnedByInventoryId = new Map<string, number>();
-        for (const movement of returnMovements) {
-          returnedByInventoryId.set(
-            movement.inventoryId,
-            (returnedByInventoryId.get(movement.inventoryId) ?? 0) + movement.changeAmount,
-          );
-        }
-        for (const [key, inventoryId] of inventoryIdByKey) {
-          alreadyReturnedByComponentKey.set(key, returnedByInventoryId.get(inventoryId) ?? 0);
-        }
-      }
-    }
-  }
+  const alreadyReturnedByComponentKey = new Map(
+    returnedRows.map((row) => [`${row.productId}|${row.variantId ?? ""}`, Number(row.returned)]),
+  );
   return (
     <div className="flex max-w-3xl flex-col gap-10">
       <div className="flex items-center gap-4">
@@ -719,33 +623,26 @@ export default async function OrderDetailPage({ params, searchParams }: PageProp
       <section className="flex flex-col gap-4">
         <div className="flex items-center gap-3">
           <h2 className="tran-label text-xs text-tran-muted">Frakt</h2>
-          <FraktStatusBadge kind={fraktStatus.kind} label={fraktStatus.label} />
+          <Suspense fallback={<FraktStatusBadge kind={baseFraktStatus.kind} label={baseFraktStatus.label} />}>
+            <LiveFraktBadge
+              trackingPromise={trackingPromise}
+              fulfillmentStatus={order.fulfillmentStatus}
+              latestShipment={latestShipment}
+            />
+          </Suspense>
         </div>
         {shipmentRows.length > 0 ? (
           <ul className="flex flex-col gap-3 text-sm">
-            {shipmentRows.map((shipment) => {
-              const tracking = postnordTracking.get(shipment.id);
-              return (
-                <li key={shipment.id}>
-                  <p>
-                    {shipment.carrier} - {shipment.trackingNumber} (
-                    {formatDateTime(shipment.shippedAt)})
-                  </p>
-                  {tracking?.data ? (
-                    <p className="mt-1 text-xs text-tran-muted">
-                      PostNord: {tracking.data.statusText.header}
-                      {tracking.data.deliveryDate
-                        ? ` (${formatDateTime(new Date(tracking.data.deliveryDate))})`
-                        : ""}
-                    </p>
-                  ) : tracking?.error ? (
-                    <p className="mt-1 text-xs text-tran-muted">
-                      PostNord-status kunde inte hämtas: {tracking.error}
-                    </p>
-                  ) : null}
-                </li>
-              );
-            })}
+            {shipmentRows.map((shipment) => (
+              <li key={shipment.id}>
+                <p>
+                  {shipment.carrier} - {shipment.trackingNumber} ({formatDateTime(shipment.shippedAt)})
+                </p>
+                <Suspense fallback={null}>
+                  <ShipmentTrackingLine trackingPromise={trackingPromise} shipmentId={shipment.id} />
+                </Suspense>
+              </li>
+            ))}
           </ul>
         ) : order.fulfillmentStatus === "label_created" ? (
           <p className="text-sm text-tran-muted">
@@ -771,9 +668,7 @@ export default async function OrderDetailPage({ params, searchParams }: PageProp
           </p>
         ) : null}
 
-        {postnordAttempts && postnordAttempts.length > 0 ? (
-          <PostnordAttempts attempts={postnordAttempts} />
-        ) : null}
+        <OrderLiveRefresh orderId={order.id} showAttempts={canShip} />
 
         {canMarkLabelCreated ? (
           <div
@@ -942,32 +837,73 @@ export default async function OrderDetailPage({ params, searchParams }: PageProp
   );
 }
 
-const ATTEMPT_RESULT_LABELS: Record<PostnordLookupAttempt["result"], string> = {
-  match: "Träff",
-  no_hit: "Ingen träff",
-  postcode_mismatch: "Träff, men annat postnummer - kopplas inte",
-  error: "Fel",
-};
+type ShipmentRow = typeof schema.shipments.$inferSelect;
+type TrackingResult = { data: PostnordShipmentTracking | null; error: string | null };
 
 /**
- * Vad den automatiska PostNord-kopplingen sökte på för den här ordern och
- * vad PostNord svarade - så det syns varför en order (inte) kopplats.
+ * PostNord-status per skickning (läsning bara). Ett fel för EN skickning
+ * (fel spårningsnummer, PostNord nere) blir ett felmeddelande för just den -
+ * promise:t avvisas aldrig.
  */
-function PostnordAttempts({ attempts }: { attempts: PostnordLookupAttempt[] }) {
-  return (
-    <details className="text-xs text-tran-muted">
-      <summary className="cursor-pointer">Så letade vi hos PostNord</summary>
-      <ul className="mt-2 flex flex-col gap-1">
-        {attempts.map((attempt) => (
-          <li key={`${attempt.kind}-${attempt.value}`}>
-            {attempt.label}{" "}
-            <span className="font-mono">{attempt.value}</span>{" "}
-            ({attempt.kind === "identifier" ? "som spårnings-ID" : "som referens"}):{" "}
-            {ATTEMPT_RESULT_LABELS[attempt.result]}
-            {attempt.detail ? ` - ${attempt.detail}` : ""}
-          </li>
-        ))}
-      </ul>
-    </details>
+async function loadPostnordTracking(shipments: ShipmentRow[]): Promise<Map<string, TrackingResult>> {
+  const result = new Map<string, TrackingResult>();
+  await Promise.all(
+    shipments
+      .filter(
+        (shipment) =>
+          shipment.carrier.toLowerCase().includes("postnord") && shipment.trackingNumber !== "(ingen spårning)",
+      )
+      .map(async (shipment) => {
+        try {
+          result.set(shipment.id, { data: await trackPostnordShipment(shipment.trackingNumber, "sv"), error: null });
+        } catch (err) {
+          result.set(shipment.id, {
+            data: null,
+            error:
+              err instanceof PostnordApiError ? err.message : "Kunde inte hämta fraktstatus från PostNord just nu.",
+          });
+        }
+      }),
   );
+  return result;
+}
+
+async function LiveFraktBadge({
+  trackingPromise,
+  fulfillmentStatus,
+  latestShipment,
+}: {
+  trackingPromise: Promise<Map<string, TrackingResult>>;
+  fulfillmentStatus: string;
+  latestShipment: ShipmentRow | null;
+}) {
+  const tracking = await trackingPromise;
+  const status = resolveFraktStatus(
+    fulfillmentStatus,
+    latestShipment?.carrier ?? null,
+    latestShipment ? (tracking.get(latestShipment.id)?.data?.status ?? null) : null,
+  );
+  return <FraktStatusBadge kind={status.kind} label={status.label} />;
+}
+
+async function ShipmentTrackingLine({
+  trackingPromise,
+  shipmentId,
+}: {
+  trackingPromise: Promise<Map<string, TrackingResult>>;
+  shipmentId: string;
+}) {
+  const tracking = (await trackingPromise).get(shipmentId);
+  if (tracking?.data) {
+    return (
+      <p className="mt-1 text-xs text-tran-muted">
+        PostNord: {tracking.data.statusText.header}
+        {tracking.data.deliveryDate ? ` (${formatDateTime(new Date(tracking.data.deliveryDate))})` : ""}
+      </p>
+    );
+  }
+  if (tracking?.error) {
+    return <p className="mt-1 text-xs text-tran-muted">PostNord-status kunde inte hämtas: {tracking.error}</p>;
+  }
+  return null;
 }

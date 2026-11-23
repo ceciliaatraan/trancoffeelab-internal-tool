@@ -6,12 +6,13 @@ import { OrderStatusChip } from "@/components/order-status-chip";
 import { PreorderChip } from "@/components/preorder-chip";
 import { TestOrderChip } from "@/components/test-order-chip";
 import { SubmitButton } from "@/components/submit-button";
-import { FraktStatusBadge } from "@/components/frakt-status-badge";
+import { FraktStatusStream } from "@/components/frakt-status-stream";
+import { OrdersLiveRefresh } from "@/components/order-live-refresh";
+import { resolveFraktStatus } from "@/lib/orders/fulfillment-status";
 import { TableRowLink } from "@/components/table-row-link";
 import { getFraktStatusByOrderId } from "@/lib/orders/frakt-status-for-orders";
 import { customerDisplayName } from "@/lib/orders/customer-display-name";
 import { scheduleBackgroundSync } from "@/lib/orders/postnord-auto-sync";
-import { refreshOrdersFromKustomWithin } from "@/lib/orders/kustom-refresh";
 import {
   DEFAULT_PER_PAGE,
   PER_PAGE_OPTIONS,
@@ -117,18 +118,18 @@ export default async function OrdersPage({ searchParams }: PageProps<"/orders">)
     orders = await selectPage(page);
   }
 
-  // Betalstatus från Kustom för de ej debiterade ordrarna på DEN HÄR sidan
-  // (t.ex. debiterade i Kustoms portal) - högst 2,5 s, resten i bakgrunden.
-  // Övriga ordrar sköts av bakgrundssynken (scheduleBackgroundSync).
-  const unsettled = orders.filter(
-    (order) => !order.isTest && (order.status === "AUTHORIZED" || order.status === "PART_CAPTURED"),
-  );
-  if (unsettled.length > 0 && (await refreshOrdersFromKustomWithin(unsettled, 2500))) {
-    orders = await selectPage(page);
-  }
+  // Betalstatus från Kustom för de ej debiterade ordrarna på den här sidan
+  // (t.ex. debiterade i Kustoms portal) läses om EFTER att listan visats -
+  // se OrdersLiveRefresh. Övriga ordrar sköts av bakgrundssynken.
 
   const orderIds = orders.map((order) => order.id);
-  const [lines, shipmentRows, fraktStatusByOrderId] = await Promise.all([
+  // Live PostNord-status i "Frakt"-kolumnen - startas här men väntas inte
+  // in: listan visas direkt med statusen från databasen och PostNords status
+  // strömmas in (FraktStatusStream). Delad med startsidan - se
+  // frakt-status-for-orders.ts.
+  const fraktStatusesPromise = getFraktStatusByOrderId(orders);
+
+  const [lines, shipmentRows] = await Promise.all([
     orderIds.length > 0
       ? db
           .select({
@@ -145,17 +146,13 @@ export default async function OrdersPage({ searchParams }: PageProps<"/orders">)
       ? db
           .select({
             orderId: schema.shipments.orderId,
+            carrier: schema.shipments.carrier,
             trackingNumber: schema.shipments.trackingNumber,
           })
           .from(schema.shipments)
           .where(inArray(schema.shipments.orderId, orderIds))
           .orderBy(asc(schema.shipments.shippedAt))
       : [],
-    // Live PostNord-status i "Frakt"-kolumnen - läsning bara (se
-    // lib/postnord/client.ts). Ett fel för EN order visar bara den ordens
-    // rad med den vanliga texten. Delad med startsidan - se
-    // frakt-status-for-orders.ts.
-    getFraktStatusByOrderId(orders),
   ]);
 
   // Namn på det som beställts, till hover-tooltip på "Belopp".
@@ -170,6 +167,11 @@ export default async function OrdersPage({ searchParams }: PageProps<"/orders">)
   // Spårningsnummer under fraktstatusen: från skickningen (inmatat för hand
   // eller hittat av PostNord-synken), annars fraktsedelns.
   const trackingNumberByOrderId = new Map<string, string>();
+  // Fraktstatus från databasen (utan PostNords live-status) - visas direkt.
+  const carrierByOrderId = new Map<string, string>();
+  for (const row of shipmentRows) carrierByOrderId.set(row.orderId, row.carrier);
+  const baseFraktStatus = (order: (typeof orders)[number]) =>
+    resolveFraktStatus(order.fulfillmentStatus, carrierByOrderId.get(order.id) ?? null, null);
   for (const row of shipmentRows) {
     if (row.trackingNumber === "(ingen spårning)") continue;
     trackingNumberByOrderId.set(row.orderId, row.trackingNumber);
@@ -182,6 +184,7 @@ export default async function OrdersPage({ searchParams }: PageProps<"/orders">)
   return (
     <div className="flex flex-col gap-8">
       <h1 className="text-4xl font-bold uppercase tracking-tight">Ordrar</h1>
+      <OrdersLiveRefresh orderIds={orderIds} />
 
       {error ? (
         <p className="border border-tran-red px-4 py-3 text-sm text-tran-red">{error}</p>
@@ -242,10 +245,6 @@ export default async function OrdersPage({ searchParams }: PageProps<"/orders">)
           {/* Mobil: ett kort per order i stället för den breda tabellen. */}
           <ul className="-mx-4 divide-y divide-tran-hairline border-y border-tran-hairline md:hidden">
             {orders.map((order) => {
-              const fraktStatus = fraktStatusByOrderId.get(order.id) ?? {
-                kind: "ej_skickad" as const,
-                label: order.fulfillmentStatus,
-              };
               const postnordNumber =
                 trackingNumberByOrderId.get(order.id) ?? order.labelTrackingNumber;
               const payment = paymentMethodInfo({ initial_payment_method: order.paymentMethod })?.label;
@@ -267,7 +266,11 @@ export default async function OrdersPage({ searchParams }: PageProps<"/orders">)
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <OrderStatusChip status={order.status} />
-                      <FraktStatusBadge kind={fraktStatus.kind} label={fraktStatus.label} />
+                      <FraktStatusStream
+                        statusesPromise={fraktStatusesPromise}
+                        orderId={order.id}
+                        base={baseFraktStatus(order)}
+                      />
                       {order.containsPreorder && <PreorderChip />}
                       {order.isTest && <TestOrderChip />}
                     </div>
@@ -298,10 +301,6 @@ export default async function OrdersPage({ searchParams }: PageProps<"/orders">)
                 <tbody>
                   {orders.map((order) => {
                     const items = itemsByOrderId.get(order.id);
-                    const fraktStatus = fraktStatusByOrderId.get(order.id) ?? {
-                      kind: "ej_skickad" as const,
-                      label: order.fulfillmentStatus,
-                    };
                     const postnordNumber =
                       trackingNumberByOrderId.get(order.id) ?? order.labelTrackingNumber;
 
@@ -337,7 +336,11 @@ export default async function OrdersPage({ searchParams }: PageProps<"/orders">)
                           {paymentMethodInfo({ initial_payment_method: order.paymentMethod })?.label ?? "-"}
                         </td>
                         <td className="py-4 pr-4">
-                          <FraktStatusBadge kind={fraktStatus.kind} label={fraktStatus.label} />
+                          <FraktStatusStream
+                        statusesPromise={fraktStatusesPromise}
+                        orderId={order.id}
+                        base={baseFraktStatus(order)}
+                      />
                           {postnordNumber ? (
                             <p className="tran-tabular mt-1 text-[11px] text-tran-muted">
                               {postnordNumber}

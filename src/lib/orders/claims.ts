@@ -66,7 +66,20 @@ export type ClaimOption = { inventoryId: string; label: string; inOrder: boolean
 export async function getClaimOptions(
   orderItemKeys: Set<string>,
 ): Promise<ClaimOption[]> {
-  const rows = await db
+  return buildClaimOptions(await getClaimOptionRows(), orderItemKeys);
+}
+
+export type ClaimOptionRow = {
+  inventoryId: string;
+  productId: string;
+  variantId: string | null;
+  productName: string;
+  variantName: string | null;
+};
+
+/** Alla lagerrader med namn - hämtas samtidigt med resten av orderdetaljen (se buildClaimOptions). */
+export async function getClaimOptionRows(): Promise<ClaimOptionRow[]> {
+  return db
     .select({
       inventoryId: schema.inventory.id,
       productId: schema.inventory.productId,
@@ -78,7 +91,9 @@ export async function getClaimOptions(
     .innerJoin(schema.products, eq(schema.products.id, schema.inventory.productId))
     .leftJoin(schema.productVariants, eq(schema.productVariants.id, schema.inventory.variantId))
     .orderBy(asc(schema.products.nameSv));
+}
 
+export function buildClaimOptions(rows: ClaimOptionRow[], orderItemKeys: Set<string>): ClaimOption[] {
   const productsWithVariants = new Set(
     rows.filter((row) => row.variantId !== null).map((row) => row.productId),
   );
