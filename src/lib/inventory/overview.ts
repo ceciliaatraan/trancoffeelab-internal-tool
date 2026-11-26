@@ -2,10 +2,7 @@ import "server-only";
 import { asc, eq } from "drizzle-orm";
 import { db, schema } from "@/db";
 import { getAllBundleItems } from "./bundles";
-import {
-  computeTrueReservedQuantities,
-  computeTrueShippedQuantities,
-} from "./order-line-totals";
+import { computeTrueReservedQuantities, computeTrueShippedQuantities } from "./order-line-totals";
 
 export type BundleComponentStatus = {
   name: string;
@@ -85,36 +82,33 @@ export type InventoryOverviewRow = {
  * bort härifrån.
  */
 export async function getInventoryOverview(): Promise<InventoryOverviewRow[]> {
-  // Fyra oberoende hämtningar - körs samtidigt (varje väntan kostar en tur
-  // till databasen).
-  const [rows, trueReserved, trueShipped, bundleItems] = await Promise.all([
-    db
-      .select({
-        inventoryId: schema.inventory.id,
-        productId: schema.inventory.productId,
-        variantId: schema.inventory.variantId,
-        quantity: schema.inventory.quantity,
-        alarmLevel: schema.inventory.alarmLevel,
-        allowBackorder: schema.inventory.allowBackorder,
-        productName: schema.products.nameSv,
-        productSku: schema.products.sku,
-        variantName: schema.productVariants.nameSv,
-        variantSku: schema.productVariants.sku,
-      })
-      .from(schema.inventory)
-      .innerJoin(
-        schema.products,
-        eq(schema.inventory.productId, schema.products.id),
-      )
-      .leftJoin(
-        schema.productVariants,
-        eq(schema.inventory.variantId, schema.productVariants.id),
-      )
-      .orderBy(asc(schema.products.nameSv)),
+  const rows = await db
+    .select({
+      inventoryId: schema.inventory.id,
+      productId: schema.inventory.productId,
+      variantId: schema.inventory.variantId,
+      quantity: schema.inventory.quantity,
+      alarmLevel: schema.inventory.alarmLevel,
+      allowBackorder: schema.inventory.allowBackorder,
+      productName: schema.products.nameSv,
+      productSku: schema.products.sku,
+      variantName: schema.productVariants.nameSv,
+      variantSku: schema.productVariants.sku,
+    })
+    .from(schema.inventory)
+    .innerJoin(schema.products, eq(schema.inventory.productId, schema.products.id))
+    .leftJoin(
+      schema.productVariants,
+      eq(schema.inventory.variantId, schema.productVariants.id),
+    )
+    .orderBy(asc(schema.products.nameSv));
+
+  const [trueReserved, trueShipped] = await Promise.all([
     computeTrueReservedQuantities(),
     computeTrueShippedQuantities(),
-    getAllBundleItems(db),
   ]);
+
+  const bundleItems = await getAllBundleItems(db);
   const bundlesByProduct = new Map<string, typeof bundleItems>();
   for (const item of bundleItems) {
     const list = bundlesByProduct.get(item.bundleProductId) ?? [];
@@ -122,9 +116,7 @@ export async function getInventoryOverview(): Promise<InventoryOverviewRow[]> {
     bundlesByProduct.set(item.bundleProductId, list);
   }
 
-  const rowByKey = new Map(
-    rows.map((row) => [`${row.productId}|${row.variantId ?? ""}`, row]),
-  );
+  const rowByKey = new Map(rows.map((row) => [`${row.productId}|${row.variantId ?? ""}`, row]));
 
   const variantProductIds = new Set(
     rows.filter((row) => row.variantId !== null).map((row) => row.productId),
@@ -135,9 +127,7 @@ export async function getInventoryOverview(): Promise<InventoryOverviewRow[]> {
     if (hasVariants) return [];
 
     const key = `${row.productId}|${row.variantId ?? ""}`;
-    const components = row.variantId
-      ? undefined
-      : bundlesByProduct.get(row.productId);
+    const components = row.variantId ? undefined : bundlesByProduct.get(row.productId);
 
     if (!components || components.length === 0) {
       const reservedQuantity = trueReserved.expanded.get(key) ?? 0;
@@ -187,9 +177,8 @@ export async function getInventoryOverview(): Promise<InventoryOverviewRow[]> {
     );
     const allowBackorder = components.every(
       (item) =>
-        rowByKey.get(
-          `${item.componentProductId}|${item.componentVariantId ?? ""}`,
-        )?.allowBackorder === true,
+        rowByKey.get(`${item.componentProductId}|${item.componentVariantId ?? ""}`)?.allowBackorder ===
+        true,
     );
 
     // Kitet har inget eget ursprungslager, men VI VET hur många kit som

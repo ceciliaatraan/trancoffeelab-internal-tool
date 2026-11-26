@@ -1,7 +1,6 @@
 import "server-only";
-import { cache } from "react";
 import { eq } from "drizzle-orm";
-import { adminUserReadWithSession, currentSession } from "@/auth";
+import { auth } from "@/auth";
 import { db, schema } from "@/db";
 
 export class UnauthorizedError extends Error {
@@ -37,30 +36,24 @@ export async function requireKassaUser() {
   return requireSignedInUser();
 }
 
-/**
- * Kastar om ingen session finns - alla anrop hit sker bakom proxy.ts skydd
- * ändå. En gång per sidvisning (cache), även om flera delar av sidan frågar.
- */
-const requireSignedInUser = cache(async () => {
-  const session = await currentSession();
+/** Kastar om ingen session finns - alla anrop hit sker bakom proxy.ts skydd ändå. */
+async function requireSignedInUser() {
+  const session = await auth();
   if (!session?.user?.id) {
     throw new UnauthorizedError();
   }
 
-  // Lästes oftast redan i samma fråga som sessionen (auth.ts).
-  const [adminUser] = adminUserReadWithSession().has(session.user.id)
-    ? [adminUserReadWithSession().get(session.user.id)]
-    : await db
-        .select()
-        .from(schema.adminUsers)
-        .where(eq(schema.adminUsers.userId, session.user.id));
+  const [adminUser] = await db
+    .select()
+    .from(schema.adminUsers)
+    .where(eq(schema.adminUsers.userId, session.user.id));
 
   if (!adminUser) {
     throw new UnauthorizedError();
   }
 
   return adminUser;
-});
+}
 
 /**
  * Rabattkoder och inställningar är ägar-only (spec: "staff får inte

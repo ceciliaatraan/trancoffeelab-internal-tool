@@ -10,16 +10,13 @@ import { formatOreWhole } from "@/lib/format";
 
 export default async function KassaPage() {
   const seller = await requireKassaUser();
+  const fixedLocation = await getFixedLocationForEmail(seller.email);
   const saved = parseKassaPlace((await cookies()).get(KASSA_PLACE_COOKIE)?.value);
 
-  // Allt hämtas samtidigt - bara senaste köpen väntar på det fasta stället.
-  const fixedLocationPromise = getFixedLocationForEmail(seller.email);
-  const [catalog, locations, [fixedLocation, recentSales], stats] = await Promise.all([
+  const [catalog, locations, recentSales, stats] = await Promise.all([
     getKassaCatalog(),
     getActiveLocations(),
-    fixedLocationPromise.then(
-      async (fixed) => [fixed, await getRecentSales(30, fixed?.id)] as const,
-    ),
+    getRecentSales(30, fixedLocation?.id),
     getLocationStats(),
   ]);
 

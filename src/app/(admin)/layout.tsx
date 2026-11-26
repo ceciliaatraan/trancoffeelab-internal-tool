@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { currentSession, signOut } from "@/auth";
+import { auth, signOut } from "@/auth";
 import { TranWordmark } from "@/components/tran-wordmark";
 import { AdminNav } from "@/components/admin-nav";
 import { MobileNav } from "@/components/mobile-nav";
@@ -10,7 +10,7 @@ export default async function AdminLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const session = await currentSession();
+  const session = await auth();
 
   async function signOutAction() {
     "use server";

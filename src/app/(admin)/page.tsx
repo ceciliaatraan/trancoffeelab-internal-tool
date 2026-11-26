@@ -14,8 +14,7 @@ import {
 import { getFraktStatusByOrderId } from "@/lib/orders/frakt-status-for-orders";
 import { SalesBarChart } from "@/components/sales-bar-chart";
 import { TopProductsList } from "@/components/top-products-list";
-import { FraktStatusStream } from "@/components/frakt-status-stream";
-import { resolveFraktStatus } from "@/lib/orders/fulfillment-status";
+import { FraktStatusBadge } from "@/components/frakt-status-badge";
 import { customerDisplayName } from "@/lib/orders/customer-display-name";
 import { scheduleBackgroundSync } from "@/lib/orders/postnord-auto-sync";
 import { getLocationStats } from "@/lib/kassa/locations";
@@ -70,8 +69,7 @@ export default async function DashboardPage() {
     .sort((a, b) => a.available - b.available);
   // Samma färgade badge/live PostNord-status som /orders-listan - se
   // frakt-status-for-orders.ts.
-  // Väntas inte in - strömmas in när PostNord svarat (FraktStatusStream).
-  const fraktStatusesPromise = getFraktStatusByOrderId(recentOrders);
+  const fraktStatusByOrderId = await getFraktStatusByOrderId(recentOrders);
 
   return (
     <div className="flex flex-col gap-10">
@@ -133,6 +131,10 @@ export default async function DashboardPage() {
                 </thead>
                 <tbody>
                   {recentOrders.map((order) => {
+                    const fraktStatus = fraktStatusByOrderId.get(order.id) ?? {
+                      kind: "ej_skickad" as const,
+                      label: order.fulfillmentStatus,
+                    };
                     return (
                       <tr key={order.id} className="border-b border-tran-hairline">
                         <td className="py-3 pr-4">
@@ -145,11 +147,7 @@ export default async function DashboardPage() {
                         </td>
                         <td className="tran-tabular py-3 pr-4">{formatOre(order.orderAmountOre)}</td>
                         <td className="py-3 pr-4">
-                          <FraktStatusStream
-                            statusesPromise={fraktStatusesPromise}
-                            orderId={order.id}
-                            base={resolveFraktStatus(order.fulfillmentStatus, null, null)}
-                          />
+                          <FraktStatusBadge kind={fraktStatus.kind} label={fraktStatus.label} />
                         </td>
                         <td className="tran-tabular py-3 pr-4 text-tran-muted">
                           {formatDateTime(order.createdAt)}
