@@ -26,6 +26,9 @@ export const productStatusEnum = pgEnum("product_status", [
   "published",
   "archived",
   "coming_soon",
+  // Säljs bara i kassan på plats (t.ex. iskaffe på event) - syns aldrig i
+  // webbshoppen och går inte att lägga i varukorgen där.
+  "pos_only",
 ]);
 
 /**

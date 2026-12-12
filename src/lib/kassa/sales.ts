@@ -13,8 +13,8 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Seller = { id: string; email: string };
 
 /**
- * Allt som går att sälja i kassan: publicerade produkter (inte kommande,
- * utkast eller arkiverade). En produkt med varianter säljs per variant.
+ * Allt som går att sälja i kassan: publicerade produkter och de som bara
+ * säljs i kassan (inte kommande, utkast eller arkiverade). En produkt med varianter säljs per variant.
  */
 export async function getKassaCatalog(): Promise<KassaItem[]> {
   const [products, variants] = await Promise.all([
@@ -27,7 +27,7 @@ export async function getKassaCatalog(): Promise<KassaItem[]> {
         taxRate: schema.products.taxRate,
       })
       .from(schema.products)
-      .where(eq(schema.products.status, "published"))
+      .where(inArray(schema.products.status, ["published", "pos_only"]))
       .orderBy(asc(schema.products.sortOrder), asc(schema.products.nameSv)),
     db
       .select({

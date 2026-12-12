@@ -3,6 +3,7 @@ const STYLES: Record<string, string> = {
   published: "bg-tran-black text-tran-white",
   archived: "border border-tran-red text-tran-red",
   coming_soon: "border border-tran-blue text-tran-blue",
+  pos_only: "border border-tran-black text-tran-black",
 };
 
 const LABELS: Record<string, string> = {
@@ -10,6 +11,7 @@ const LABELS: Record<string, string> = {
   published: "Publicerad",
   archived: "Arkiverad",
   coming_soon: "Kommer snart",
+  pos_only: "Bara kassan",
 };
 
 export function StatusChip({ status }: { status: string }) {

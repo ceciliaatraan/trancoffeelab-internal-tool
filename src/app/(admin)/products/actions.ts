@@ -99,7 +99,7 @@ export async function updateProduct(productId: string, formData: FormData) {
 
 export async function setProductStatus(
   productId: string,
-  status: "draft" | "published" | "archived" | "coming_soon",
+  status: "draft" | "published" | "archived" | "coming_soon" | "pos_only",
 ) {
   await requireCurrentAdmin();
   await db

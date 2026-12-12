@@ -121,7 +121,7 @@ export default async function EditProductPage({
           <StatusChip status={product.status} />
         </div>
         <div className="flex flex-wrap gap-2">
-          {(["draft", "published", "coming_soon", "archived"] as const)
+          {(["draft", "published", "coming_soon", "pos_only", "archived"] as const)
             .filter((status) => status !== product.status)
             .map((status) => (
               <form key={status} action={setProductStatus.bind(null, id, status)}>
@@ -132,7 +132,9 @@ export default async function EditProductPage({
                       ? "Publicera"
                       : status === "coming_soon"
                         ? "Sätt som 'Kommer snart'"
-                        : "Arkivera"}
+                        : status === "pos_only"
+                          ? "Bara i kassan"
+                          : "Arkivera"}
                 </SubmitButton>
               </form>
             ))}
