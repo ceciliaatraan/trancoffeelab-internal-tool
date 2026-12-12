@@ -41,7 +41,7 @@ async function assertSaleAccessible(sellerEmail: string, saleId: string): Promis
 export type StartSaleResult =
   | {
       ok: true;
-      sale: { id: string; saleNumber: number; totalOre: number; customerEmail: string };
+      sale: { id: string; saleNumber: number; totalOre: number; customerEmail: string | null };
       swish: { payee: string; message: string; qrDataUrl: string | null };
     }
   | { ok: false; error: string };

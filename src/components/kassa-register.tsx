@@ -3,7 +3,7 @@
 import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { formatOre } from "@/lib/format";
-import type { KassaItem } from "@/lib/kassa/sale-lines";
+import { customerEmailRequired, type KassaItem } from "@/lib/kassa/sale-lines";
 import type { PosLocation } from "@/lib/kassa/locations";
 import { KASSA_PLACE_COOKIE } from "@/lib/kassa/options";
 import {
@@ -76,6 +76,9 @@ export function KassaRegister({
     .filter((item) => (cart[item.sku] ?? 0) > 0)
     .map((item) => ({ item, quantity: cart[item.sku] }));
   const totalOre = lines.reduce((sum, line) => sum + line.item.priceOre * line.quantity, 0);
+  // Bara kassa-varor (t.ex. iskaffe) i köpet - då får e-posten hoppas över.
+  const emailRequired =
+    lines.length === 0 || customerEmailRequired(catalog, lines.map((line) => line.item.sku));
 
   const changeQuantity = (sku: string, delta: number) => {
     setNotice(null);
@@ -113,7 +116,8 @@ export function KassaRegister({
       setError("Välj försäljningsställe först.");
       return;
     }
-    if (!EMAIL_RE.test(customerEmail.trim())) {
+    const emailSkipped = !emailRequired && customerEmail.trim() === "";
+    if (!emailSkipped && !EMAIL_RE.test(customerEmail.trim())) {
       setError("Skriv kundens e-postadress innan Swish-koden visas.");
       return;
     }
@@ -141,7 +145,12 @@ export function KassaRegister({
         setError(result.error ?? "Kunde inte registrera betalningen.");
         return;
       }
-      setPaidSale(activeSale.sale);
+      // Utan e-post finns inget kvitto att fråga om - klart direkt.
+      if (activeSale.sale.customerEmail) {
+        setPaidSale(activeSale.sale);
+      } else {
+        setNotice(`Kassa #${activeSale.sale.saleNumber} klar.`);
+      }
       setActiveSale(null);
       setCart({});
       setCustomerEmail("");
@@ -166,10 +175,11 @@ export function KassaRegister({
   };
 
   const sendReceipt = () => {
-    if (!paidSale) return;
+    if (!paidSale?.customerEmail) return;
+    const email = paidSale.customerEmail;
     setError(null);
     startTransition(async () => {
-      const result = await sendReceiptAction(paidSale.id, paidSale.customerEmail);
+      const result = await sendReceiptAction(paidSale.id, email);
       if (!result.ok) {
         setError(result.error);
         return;
@@ -344,17 +354,28 @@ export function KassaRegister({
         </div>
 
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-          {catalog.map((item) => (
-            <button
-              key={item.sku}
-              type="button"
-              onClick={() => changeQuantity(item.sku, 1)}
-              className="flex min-h-24 flex-col justify-between border border-tran-black p-3 text-left transition-colors hover:bg-tran-black hover:text-tran-white"
-            >
-              <span className="text-sm font-bold uppercase leading-tight">{item.name}</span>
-              <span className="tran-tabular text-sm">{formatOre(item.priceOre)}</span>
-            </button>
-          ))}
+          {catalog.map((item) => {
+            const inCart = cart[item.sku] ?? 0;
+            return (
+              <button
+                key={item.sku}
+                type="button"
+                onClick={() => changeQuantity(item.sku, 1)}
+                aria-pressed={inCart > 0}
+                className={`flex min-h-24 flex-col justify-between border border-tran-black p-3 text-left transition-colors ${
+                  inCart > 0
+                    ? "bg-tran-black text-tran-white"
+                    : "hover:bg-tran-black hover:text-tran-white"
+                }`}
+              >
+                <span className="text-sm font-bold uppercase leading-tight">{item.name}</span>
+                <span className="flex items-baseline justify-between gap-2">
+                  <span className="tran-tabular text-sm">{formatOre(item.priceOre)}</span>
+                  {inCart > 0 ? <span className="tran-tabular text-sm font-bold">× {inCart}</span> : null}
+                </span>
+              </button>
+            );
+          })}
           {catalog.length === 0 ? (
             <p className="text-sm text-tran-muted">Inga publicerade produkter att sälja.</p>
           ) : null}
@@ -404,7 +425,7 @@ export function KassaRegister({
 
         <div className="flex flex-col gap-1">
           <label className="tran-label text-xs text-tran-muted" htmlFor="customer-email">
-            Kundens e-post
+            Kundens e-post{emailRequired ? "" : " (valfritt)"}
           </label>
           <input
             id="customer-email"

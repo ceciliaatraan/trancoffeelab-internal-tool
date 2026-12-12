@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildSaleLines, type KassaItem } from "./sale-lines";
+import { buildSaleLines, customerEmailRequired, type KassaItem } from "./sale-lines";
 import {
   buildSwishQrRequest,
   normalizeSwishNumber,
@@ -33,6 +33,23 @@ describe("buildSaleLines", () => {
     expect(() => buildSaleLines(catalog, [{ sku: "KIT-FULL", quantity: 0 }])).toThrow();
     expect(() => buildSaleLines(catalog, [{ sku: "KIT-FULL", quantity: 1.5 }])).toThrow();
     expect(() => buildSaleLines(catalog, [{ sku: "KIT-FULL", quantity: 100 }])).toThrow(/Högst/);
+  });
+});
+
+describe("customerEmailRequired", () => {
+  const withIceCoffee: KassaItem[] = [
+    ...catalog,
+    { sku: "ISKAFFE", productId: "p3", variantId: null, name: "TRAN Iskaffe", priceOre: 4500, taxRate: 1200, emailOptional: true },
+  ];
+
+  it("e-post behövs inte när köpet bara innehåller kassa-varor", () => {
+    expect(customerEmailRequired(withIceCoffee, ["ISKAFFE"])).toBe(false);
+  });
+
+  it("e-post krävs så fort en vanlig vara finns med", () => {
+    expect(customerEmailRequired(withIceCoffee, ["ISKAFFE", "KIT-FULL"])).toBe(true);
+    expect(customerEmailRequired(withIceCoffee, ["PHIN-S"])).toBe(true);
+    expect(customerEmailRequired(withIceCoffee, ["OKÄND"])).toBe(true);
   });
 });
 

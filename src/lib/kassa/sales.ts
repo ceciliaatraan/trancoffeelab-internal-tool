@@ -4,7 +4,7 @@ import { db, schema } from "@/db";
 import { expandLineToInventoryTargets } from "@/lib/inventory/bundles";
 import { notifyPosSaleInSlack } from "@/lib/notifications/slack";
 import { sendReceiptEmail } from "@/lib/email/pos-receipt";
-import { buildSaleLines, type KassaItem } from "./sale-lines";
+import { buildSaleLines, customerEmailRequired, type KassaItem } from "./sale-lines";
 import type { PosPaymentMethod } from "./options";
 import type { PosLocation } from "./locations";
 
@@ -25,6 +25,7 @@ export async function getKassaCatalog(): Promise<KassaItem[]> {
         name: schema.products.nameSv,
         priceOre: schema.products.priceOre,
         taxRate: schema.products.taxRate,
+        status: schema.products.status,
       })
       .from(schema.products)
       .where(inArray(schema.products.status, ["published", "pos_only"]))
@@ -52,6 +53,7 @@ export async function getKassaCatalog(): Promise<KassaItem[]> {
           name: product.name,
           priceOre: product.priceOre,
           taxRate: product.taxRate,
+          emailOptional: product.status === "pos_only",
         },
       ];
     }
@@ -62,6 +64,7 @@ export async function getKassaCatalog(): Promise<KassaItem[]> {
       name: `${product.name} - ${variant.name}`,
       priceOre: variant.priceOre,
       taxRate: product.taxRate,
+      emailOptional: product.status === "pos_only",
     }));
   });
 }
@@ -85,12 +88,20 @@ export async function createPendingSale(input: {
   location: PosLocation;
   note: string | null;
   paymentMethod: PosPaymentMethod;
-  /** Krävs - frågas efter innan Swish-koden visas. */
+  /** Frågas efter innan Swish-koden visas - valfri bara när allt i köpet säljs enbart i kassan. */
   customerEmail: string;
   seller: Seller;
-}): Promise<{ id: string; saleNumber: number; totalOre: number; customerEmail: string }> {
-  const customerEmail = normalizeCustomerEmail(input.customerEmail);
-  const sale = buildSaleLines(await getKassaCatalog(), input.requested);
+}): Promise<{ id: string; saleNumber: number; totalOre: number; customerEmail: string | null }> {
+  const catalog = await getKassaCatalog();
+  const sale = buildSaleLines(catalog, input.requested);
+  const emailRequired = customerEmailRequired(
+    catalog,
+    sale.lines.map((line) => line.sku),
+  );
+  const customerEmail =
+    !emailRequired && input.customerEmail.trim() === ""
+      ? null
+      : normalizeCustomerEmail(input.customerEmail);
 
   return db.transaction(async (tx) => {
     const [created] = await tx

@@ -8,7 +8,17 @@ export type KassaItem = {
   name: string;
   priceOre: number;
   taxRate: number;
+  /** Produkt som bara säljs i kassan (t.ex. iskaffe) - kundens e-post behövs inte. */
+  emailOptional?: boolean;
 };
+
+/**
+ * Kundens e-post krävs innan Swish-koden visas - utom när ALLA varor i
+ * försäljningen bara säljs i kassan (t.ex. ett iskaffe på ett event).
+ */
+export function customerEmailRequired(catalog: KassaItem[], skus: string[]): boolean {
+  return skus.some((sku) => !catalog.find((item) => item.sku === sku)?.emailOptional);
+}
 
 export type SaleLine = {
   sku: string;
