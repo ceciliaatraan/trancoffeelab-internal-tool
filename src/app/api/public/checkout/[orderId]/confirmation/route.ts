@@ -1,3 +1,4 @@
+import { purchaseSummary } from "@/lib/kustom/purchase";
 import { NextResponse, after } from "next/server";
 import { eq } from "drizzle-orm";
 import { db, schema } from "@/db";
@@ -72,7 +73,7 @@ export async function GET(
   try {
     const order = await readOrder(orderId);
     return NextResponse.json(
-      { html_snippet: extractHtmlSnippet(order) },
+      { html_snippet: extractHtmlSnippet(order), purchase: purchaseSummary(order) },
       { headers: corsHeaders(origin) },
     );
   } catch (err) {
